@@ -1,3 +1,9 @@
 Datasets/14_graph.ttl
 Datasets/ddis-graph-embeddings/entity_embeds.npy
 Datasets/plots.csv
+
+# Configuration files with credentials
+config.py
+*.pyc
+__pycache__/
+*.log

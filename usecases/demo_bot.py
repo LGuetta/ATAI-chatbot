@@ -8,16 +8,29 @@ import re
 from rapidfuzz import process, fuzz  # Import 'fuzz' along with 'process'
 import logging
 import threading
+import os
+import sys
 from speakeasypy.openapi.client.exceptions import ApiException
 
 # Initialize logging
 logging.basicConfig(level=logging.INFO)
 
-# Load spaCy for NLP
-nlp = spacy.load("en_core_web_trf")
+# Load configuration
+try:
+    import config
+    DEFAULT_HOST_URL = getattr(config, 'DEFAULT_HOST_URL', 'https://speakeasy.ifi.uzh.ch')
+    listen_freq = getattr(config, 'LISTEN_FREQUENCY', 2)
+except ImportError:
+    logging.warning("config.py not found. Using default values. Please copy config.example.py to config.py")
+    DEFAULT_HOST_URL = 'https://speakeasy.ifi.uzh.ch'
+    listen_freq = 2
 
-DEFAULT_HOST_URL = 'https://speakeasy.ifi.uzh.ch'
-listen_freq = 2
+# Load spaCy for NLP
+try:
+    nlp = spacy.load("en_core_web_trf")
+except OSError:
+    logging.error("spaCy model 'en_core_web_trf' not found. Install it with: python -m spacy download en_core_web_trf")
+    sys.exit(1)
 
 class Agent:
     def __init__(self, username, password, graph_file):
@@ -25,8 +38,14 @@ class Agent:
         self.graph_file = graph_file
         self.knowledge_graph_loaded = False  # Initialize flag
         self.initialization_complete = False  # Existing flag
-    
+        self.graph = None
+        self.embedding_handler = None
 
+        # Validate that graph file exists
+        if not os.path.exists(graph_file):
+            logging.error(f"Graph file not found: {graph_file}")
+            logging.error("Please ensure the knowledge graph file exists at the specified path.")
+            sys.exit(1)
 
         # Initialize Speakeasy
         try:
@@ -37,10 +56,11 @@ class Agent:
             logging.info("Speakeasy login successful.")
         except Exception as e:
             logging.error(f"Error during Speakeasy login: {str(e)}")
-            exit(1)
+            sys.exit(1)
 
-        # Start a background thread to load the heavy components
-        threading.Thread(target=self.load_components, daemon=True).start()
+        # Start a background thread to load the heavy components (not daemon to ensure completion)
+        self.loading_thread = threading.Thread(target=self.load_components)
+        self.loading_thread.start()
 
     def load_components(self):
         """
@@ -70,15 +90,18 @@ class Agent:
         """
         Listen for new chatrooms and send an initialization message.
         """
-        while not hasattr(self, 'initialization_complete'):
+        while not self.initialization_complete:
             rooms: List[Chatroom] = self.speakeasy.get_rooms(active=True)
             for room in rooms:
                 if not hasattr(room, 'loading_message_sent'):
-                    room.post_messages(
-                        "Please wait, I'm loading. "
-                        "I'll be ready to chat in a minute!"
-                    )
-                    room.loading_message_sent = True
+                    try:
+                        room.post_messages(
+                            "Please wait, I'm loading. "
+                            "I'll be ready to chat in a minute!"
+                        )
+                        room.loading_message_sent = True
+                    except Exception as e:
+                        logging.error(f"Error posting loading message to room {room.room_id}: {e}")
             time.sleep(listen_freq)
         # Once initialization is complete, start the main listener
         self.listen()
@@ -253,7 +276,8 @@ class Agent:
         Fetch the director of the specified film entity using label filtering.
         """
         # Escape special characters in entity_label
-        entity_label_escaped = entity_label.replace('"', '\\"')
+        entity_label_escaped = entity_label.replace('"', '\\"').replace('\\', '\\\\')
+        entity_label_lower = entity_label.lower()
 
         sparql_query = f'''
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -261,7 +285,7 @@ class Agent:
 
         SELECT ?directorLabel WHERE {{
             ?film rdfs:label ?label .
-            FILTER (lcase(str(?label)) = lcase("{entity_label_escaped}") && lang(?label) = "en") .
+            FILTER (LCASE(str(?label)) = "{entity_label_lower}" && lang(?label) = "en") .
 
             ?film ns1:P57 ?director .
             ?director rdfs:label ?directorLabel .
@@ -286,7 +310,8 @@ class Agent:
         Fetch the screenwriter of the specified film entity using label filtering.
         """
         # Escape special characters in entity_label
-        entity_label_escaped = entity_label.replace('"', '\\"')
+        entity_label_escaped = entity_label.replace('"', '\\"').replace('\\', '\\\\')
+        entity_label_lower = entity_label.lower()
 
         sparql_query = f'''
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -294,7 +319,7 @@ class Agent:
 
         SELECT ?screenwriterLabel WHERE {{
             ?film rdfs:label ?label .
-            FILTER (lcase(str(?label)) = lcase("{entity_label_escaped}") && lang(?label) = "en") .
+            FILTER (LCASE(str(?label)) = "{entity_label_lower}" && lang(?label) = "en") .
 
             ?film ns1:P58 ?screenwriter .
             ?screenwriter rdfs:label ?screenwriterLabel .
@@ -316,7 +341,8 @@ class Agent:
         Fetch the release date of the specified film entity using label filtering.
         """
         # Escape special characters in entity_label
-        entity_label_escaped = entity_label.replace('"', '\\"')
+        entity_label_escaped = entity_label.replace('"', '\\"').replace('\\', '\\\\')
+        entity_label_lower = entity_label.lower()
 
         sparql_query = f'''
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -324,7 +350,7 @@ class Agent:
 
         SELECT ?releaseDate WHERE {{
             ?film rdfs:label ?label .
-            FILTER (lcase(str(?label)) = lcase("{entity_label_escaped}") && lang(?label) = "en") .
+            FILTER (LCASE(str(?label)) = "{entity_label_lower}" && lang(?label) = "en") .
 
             ?film ns1:P577 ?releaseDate .
         }}
@@ -344,7 +370,8 @@ class Agent:
         Fetch the description of the specified film entity.
         """
         # Escape special characters in entity_label
-        entity_label_escaped = entity_label.replace('"', '\\"')
+        entity_label_escaped = entity_label.replace('"', '\\"').replace('\\', '\\\\')
+        entity_label_lower = entity_label.lower()
 
         sparql_query = f'''
         PREFIX ns2: <http://schema.org/>
@@ -352,7 +379,7 @@ class Agent:
 
         SELECT ?description WHERE {{
             ?film rdfs:label ?label .
-            FILTER (lcase(str(?label)) = lcase("{entity_label_escaped}") && lang(?label) = "en") .
+            FILTER (LCASE(str(?label)) = "{entity_label_lower}" && lang(?label) = "en") .
 
             ?film ns2:description ?description .
             FILTER (lang(?description) = "en")
@@ -425,5 +452,33 @@ class Agent:
         return time.strftime("%H:%M:%S %d-%m-%Y", time.localtime())
 
 if __name__ == '__main__':
-    demo_bot = Agent("dark-star", "H9krY2I3", "Datasets/14_graph.ttl")
+    import argparse
+
+    parser = argparse.ArgumentParser(description='ATAI Chatbot - Movie Knowledge Graph Bot')
+    parser.add_argument('--username', type=str, help='Speakeasy username')
+    parser.add_argument('--password', type=str, help='Speakeasy password')
+    parser.add_argument('--graph-file', type=str, help='Path to knowledge graph file')
+
+    args = parser.parse_args()
+
+    # Try to get credentials from config first, then command line arguments
+    try:
+        import config
+        username = args.username or getattr(config, 'SPEAKEASY_USERNAME', None)
+        password = args.password or getattr(config, 'SPEAKEASY_PASSWORD', None)
+        graph_file = args.graph_file or getattr(config, 'GRAPH_FILE_PATH', 'Datasets/14_graph.ttl')
+    except ImportError:
+        username = args.username
+        password = args.password
+        graph_file = args.graph_file or 'Datasets/14_graph.ttl'
+
+    # Validate credentials
+    if not username or not password:
+        logging.error("Missing credentials. Please provide username and password either:")
+        logging.error("  1. In config.py (copy config.example.py to config.py)")
+        logging.error("  2. Via command line arguments: --username <user> --password <pass>")
+        sys.exit(1)
+
+    # Create and start the bot
+    demo_bot = Agent(username, password, graph_file)
     demo_bot.listen()

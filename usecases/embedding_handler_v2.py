@@ -3,6 +3,8 @@ import csv
 import rdflib
 import spacy
 import re
+import os
+import sys
 from rapidfuzz import process
 from sklearn.metrics.pairwise import cosine_similarity
 import logging
@@ -11,26 +13,51 @@ class EmbeddingHandler:
     def __init__(self):
         # Initialize logging
         logging.basicConfig(level=logging.INFO)
+
+        # Check for required files
+        required_files = {
+            "entity_embeds": "Datasets/ddis-graph-embeddings/entity_embeds.npy",
+            "relation_embeds": "Datasets/ddis-graph-embeddings/relation_embeds.npy",
+            "entity_ids": "Datasets/ddis-graph-embeddings/entity_ids.del",
+            "relation_ids": "Datasets/ddis-graph-embeddings/relation_ids.del",
+            "graph": "Datasets/14_graph.ttl"
+        }
+
+        missing_files = [path for name, path in required_files.items() if not os.path.exists(path)]
+        if missing_files:
+            logging.error("Missing required files:")
+            for file in missing_files:
+                logging.error(f"  - {file}")
+            logging.error("Please ensure all required dataset files are present.")
+            sys.exit(1)
+
         # Load entity and relation embeddings
         try:
-            self.entity_embeds = np.load("Datasets/ddis-graph-embeddings/entity_embeds.npy")
-            self.relation_embeds = np.load("Datasets/ddis-graph-embeddings/relation_embeds.npy")
-        except FileNotFoundError as e:
+            self.entity_embeds = np.load(required_files["entity_embeds"])
+            self.relation_embeds = np.load(required_files["relation_embeds"])
+            logging.info(f"Loaded {len(self.entity_embeds)} entity embeddings")
+            logging.info(f"Loaded {len(self.relation_embeds)} relation embeddings")
+        except Exception as e:
             logging.error(f"Error loading embeddings: {str(e)}")
             self.entity_embeds = None
             self.relation_embeds = None
-            return
+            sys.exit(1)
 
         # Load entity and relation ID mappings
-        self.entity_ids = self.load_mapping("Datasets/ddis-graph-embeddings/entity_ids.del")
-        self.relation_ids = self.load_mapping("Datasets/ddis-graph-embeddings/relation_ids.del")
+        self.entity_ids = self.load_mapping(required_files["entity_ids"])
+        self.relation_ids = self.load_mapping(required_files["relation_ids"])
 
         # Load entity labels
-        self.ent2lbl = self.load_entity_labels("Datasets/14_graph.ttl")
+        self.ent2lbl = self.load_entity_labels(required_files["graph"])
         self.lbl2ent = {lbl: ent for ent, lbl in self.ent2lbl.items()}
+        logging.info(f"Loaded {len(self.ent2lbl)} entity labels")
 
         # Initialize spaCy for entity extraction
-        self.nlp = spacy.load("en_core_web_sm")
+        try:
+            self.nlp = spacy.load("en_core_web_sm")
+        except OSError:
+            logging.error("spaCy model 'en_core_web_sm' not found. Install it with: python -m spacy download en_core_web_sm")
+            sys.exit(1)
 
 
     def load_mapping(self, file_path):
